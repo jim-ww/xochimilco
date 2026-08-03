@@ -40,9 +40,8 @@
 // the possibility for an attacker to reserve lots of memory resp. burn CPU
 // cycles on the victim's machine.
 //
-// 	[0] https://signal.org/docs/specifications/doubleratchet/
-// 	[1] https://xmpp.org/extensions/xep-0384.html
-//
+//	[0] https://signal.org/docs/specifications/doubleratchet/
+//	[1] https://xmpp.org/extensions/xep-0384.html
 package doubleratchet
 
 import (

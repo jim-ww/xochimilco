@@ -22,10 +22,10 @@
 // framing carries the same key material as an OMEMO bundle resp. an
 // OMEMOKeyExchange would.
 //
-// 	[0] https://xmpp.org/extensions/xep-0384.html
+//	[0] https://xmpp.org/extensions/xep-0384.html
 //
 // This package is based on Alvar Penning's xochimilco[1], which implements the
 // Signal Protocols with their own parameters.
 //
-// 	[1] https://github.com/oxzi/xochimilco
+//	[1] https://github.com/oxzi/xochimilco
 package xochimilco

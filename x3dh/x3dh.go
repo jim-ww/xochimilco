@@ -21,32 +21,33 @@
 // calculation, as described in RFC 7748[2] or this nice blog post by Filippo
 // Valsorda[3].
 //
-// 	[0] https://signal.org/docs/specifications/x3dh/
-// 	[1] https://signal.org/docs/specifications/xeddsa/
-// 	[2] https://tools.ietf.org/html/rfc7748#section-4.1
-// 	[3] https://blog.filippo.io/using-ed25519-keys-for-encryption/
-// 	[4] https://xmpp.org/extensions/xep-0384.html
+//	[0] https://signal.org/docs/specifications/x3dh/
+//	[1] https://signal.org/docs/specifications/xeddsa/
+//	[2] https://tools.ietf.org/html/rfc7748#section-4.1
+//	[3] https://blog.filippo.io/using-ed25519-keys-for-encryption/
+//	[4] https://xmpp.org/extensions/xep-0384.html
 //
 // The normal procedure is:
 //
-// 	1. Bob creates a signed prekey (SPK) and one-time prekeys (OPK) and
-// 	   publishes them; CreateNewSpk and CreateNewOpk.
-// 	2. Alice fetches Bob's SPK including the signature as well as one OPK and
-// 	   crafts an initial message; CreateInitialMessage.
-// 	3. Bob receives this message and calculates the same session parameters.
-//
+//  1. Bob creates a signed prekey (SPK) and one-time prekeys (OPK) and
+//     publishes them; CreateNewSpk and CreateNewOpk.
+//  2. Alice fetches Bob's SPK including the signature as well as one OPK and
+//     crafts an initial message; CreateInitialMessage.
+//  3. Bob receives this message and calculates the same session parameters.
 package x3dh
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/ed25519"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
-	"io"
+)
 
-	"golang.org/x/crypto/curve25519"
-	"golang.org/x/crypto/hkdf"
+const (
+	x25519SharedSecretSize = 32
 )
 
 // infoString is the HKDF info as demanded by OMEMO, XEP-0384.
@@ -54,13 +55,13 @@ const infoString = "OMEMO X3DH"
 
 // createKeyPair creates a new X25519 key pair.
 func createKeyPair() (pub, priv []byte, err error) {
-	priv = make([]byte, curve25519.ScalarSize)
-	if _, err = rand.Read(priv); err != nil {
-		return
+	curve := ecdh.X25519()
+	privateKey, err := curve.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, err
 	}
 
-	pub, err = curve25519.X25519(priv, curve25519.Basepoint)
-	return
+	return privateKey.PublicKey().Bytes(), privateKey.Bytes(), nil
 }
 
 // CreateNewSpk creates a new X25519 signed prekey (SPK), both the public and
@@ -100,24 +101,28 @@ func CreateNewOpk() (opkPub, opkPriv []byte, err error) {
 // OMEMO's "OMEMO X3DH" is used as the info.
 func kdf(km []byte) (out []byte, err error) {
 	in := append(bytes.Repeat([]byte{0xff}, 32), km...)
-	kdf := hkdf.New(sha256.New, in, bytes.Repeat([]byte{0x00}, sha256.Size), []byte(infoString))
-
-	out = make([]byte, 32)
-	if _, err = io.ReadFull(kdf, out); err != nil {
-		return
-	}
-
+	out, err = hkdf.Key(sha256.New, in, bytes.Repeat([]byte{0x00}, sha256.Size), infoString, 32)
 	return
 }
 
 // dhChain performs the given Diffie-Hellman calculations and concatenates their
 // outputs, resulting in the X3DH key material.
 func dhChain(dhSteps [][2][]byte) (dhOut []byte, err error) {
-	dhOut = make([]byte, 0, len(dhSteps)*curve25519.PointSize)
+	curve := ecdh.X25519()
+	dhOut = make([]byte, 0, len(dhSteps)*x25519SharedSecretSize)
 
 	for _, dhStep := range dhSteps {
-		var dhTmp []byte
-		dhTmp, err = curve25519.X25519(dhStep[0], dhStep[1])
+		privateKey, err := curve.NewPrivateKey(dhStep[0])
+		if err != nil {
+			return nil, err
+		}
+
+		publicKey, err := curve.NewPublicKey(dhStep[1])
+		if err != nil {
+			return nil, err
+		}
+
+		dhTmp, err := privateKey.ECDH(publicKey)
 		if err != nil {
 			return nil, err
 		}
@@ -144,7 +149,7 @@ func CreateInitialMessage(
 		return
 	}
 
-	if len(opkPub) != curve25519.PointSize {
+	if len(opkPub) != 32 {
 		err = fmt.Errorf("a one-time prekey MUST be used for the key agreement")
 		return
 	}
@@ -194,7 +199,7 @@ func ReceiveInitialMessage(
 		return
 	}
 
-	if len(opkPriv) != curve25519.ScalarSize {
+	if len(opkPriv) != 32 {
 		err = fmt.Errorf("a one-time prekey MUST be used for the key agreement")
 		return
 	}

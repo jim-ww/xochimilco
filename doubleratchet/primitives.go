@@ -15,16 +15,18 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
-	"io"
-
-	"golang.org/x/crypto/curve25519"
-	"golang.org/x/crypto/hkdf"
 
 	"github.com/jim-ww/xochimilco/internal/pkcs7"
+)
+
+const (
+	x25519PrivateKeySize = 32
 )
 
 // dhKeyPair generates a new Elliptic Curve Diffie-Hellman key pair based on
@@ -32,13 +34,13 @@ import (
 //
 // The Double Ratchet Algorithm specification names this function GENERATE_DH.
 func dhKeyPair() (pubKey, privKey []byte, err error) {
-	privKey = make([]byte, curve25519.ScalarSize)
-	if _, err = rand.Read(privKey); err != nil {
-		return
+	curve := ecdh.X25519()
+	privateKey, err := curve.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, err
 	}
 
-	pubKey, err = curve25519.X25519(privKey, curve25519.Basepoint)
-	return
+	return privateKey.PublicKey().Bytes(), privateKey.Bytes(), nil
 }
 
 // dh calculates an Elliptic Curve Diffie-Hellman shared secret between a
@@ -46,13 +48,24 @@ func dhKeyPair() (pubKey, privKey []byte, err error) {
 //
 // The Double Ratchet Algorithm specification names this function DH.
 func dh(privKey, pubKey []byte) (sharedSec []byte, err error) {
-	if len(privKey) != curve25519.ScalarSize {
-		return nil, fmt.Errorf("private key MUST be of %d bytes", curve25519.ScalarSize)
-	} else if len(pubKey) != curve25519.PointSize {
-		return nil, fmt.Errorf("public key MUST be of %d bytes", curve25519.PointSize)
+	curve := ecdh.X25519()
+	if len(privKey) != x25519PrivateKeySize {
+		return nil, fmt.Errorf("private key MUST be of %d bytes", x25519PrivateKeySize)
+	} else if len(pubKey) != 32 {
+		return nil, fmt.Errorf("public key MUST be of 32 bytes")
 	}
 
-	return curve25519.X25519(privKey, pubKey)
+	privateKey, err := curve.NewPrivateKey(privKey)
+	if err != nil {
+		return nil, err
+	}
+
+	publicKey, err := curve.NewPublicKey(pubKey)
+	if err != nil {
+		return nil, err
+	}
+
+	return privateKey.ECDH(publicKey)
 }
 
 // chainKdf returns a pair (32-byte chain key, 32-byte message key) as the
@@ -94,14 +107,13 @@ func rootKdf(rkIn, dh []byte) (rkOut, ck []byte, err error) {
 		return nil, nil, fmt.Errorf("input chain key MUST be of 32 bytes")
 	}
 
-	kdf := hkdf.New(sha256.New, dh, rkIn, []byte(rootChainInfo))
-	for _, k := range []*[]byte{&rkOut, &ck} {
-		*k = make([]byte, 32)
-		if _, err = io.ReadFull(kdf, *k); err != nil {
-			return
-		}
+	keyMaterial, err := hkdf.Key(sha256.New, dh, rkIn, rootChainInfo, 64)
+	if err != nil {
+		return nil, nil, err
 	}
 
+	rkOut = keyMaterial[:32]
+	ck = keyMaterial[32:]
 	return
 }
 
@@ -119,17 +131,14 @@ func encryptParams(msgKey []byte) (encKey, authKey, iv []byte, err error) {
 		return
 	}
 
-	encKey = make([]byte, 32)
-	authKey = make([]byte, 32)
-	iv = make([]byte, aes.BlockSize)
-
-	kdf := hkdf.New(sha256.New, msgKey, bytes.Repeat([]byte{0x00}, sha256.Size), []byte(msgKeyMaterialInfo))
-	for _, k := range []*[]byte{&encKey, &authKey, &iv} {
-		if _, err = io.ReadFull(kdf, *k); err != nil {
-			return
-		}
+	keyMaterial, err := hkdf.Key(sha256.New, msgKey, bytes.Repeat([]byte{0x00}, sha256.Size), msgKeyMaterialInfo, 80)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 
+	encKey = keyMaterial[:32]
+	authKey = keyMaterial[32:64]
+	iv = keyMaterial[64:80]
 	return
 }
 

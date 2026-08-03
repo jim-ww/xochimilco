@@ -14,13 +14,11 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
-	"io"
-
-	"golang.org/x/crypto/hkdf"
 
 	"github.com/jim-ww/xochimilco/internal/pkcs7"
 )
@@ -49,17 +47,14 @@ func payloadParams(key []byte) (encKey, authKey, iv []byte, err error) {
 		return
 	}
 
-	encKey = make([]byte, 32)
-	authKey = make([]byte, 32)
-	iv = make([]byte, aes.BlockSize)
-
-	kdf := hkdf.New(sha256.New, key, bytes.Repeat([]byte{0x00}, sha256.Size), []byte(payloadInfo))
-	for _, k := range []*[]byte{&encKey, &authKey, &iv} {
-		if _, err = io.ReadFull(kdf, *k); err != nil {
-			return
-		}
+	keyMaterial, err := hkdf.Key(sha256.New, key, bytes.Repeat([]byte{0x00}, sha256.Size), payloadInfo, 80)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 
+	encKey = keyMaterial[:32]
+	authKey = keyMaterial[32:64]
+	iv = keyMaterial[64:80]
 	return
 }
 

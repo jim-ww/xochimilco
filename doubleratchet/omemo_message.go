@@ -28,8 +28,6 @@ package doubleratchet
 
 import (
 	"fmt"
-
-	"golang.org/x/crypto/curve25519"
 )
 
 // protobuf wire types, only those two are used by OMEMO's structures.
@@ -153,8 +151,8 @@ type omemoMessage struct {
 // ciphertext, while both the authentication and the final message require the
 // complete structure.
 func (msg omemoMessage) marshal(withCiphertext bool) (data []byte, err error) {
-	if len(msg.dhPub) != curve25519.PointSize {
-		return nil, fmt.Errorf("DH public key MUST be of %d bytes", curve25519.PointSize)
+	if len(msg.dhPub) != 32 {
+		return nil, fmt.Errorf("DH public key MUST be of %d bytes", 32)
 	}
 
 	data = protoUint32Field(data, 1, msg.msgNo)
@@ -203,8 +201,8 @@ func parseOmemoMessage(data []byte) (msg omemoMessage, err error) {
 		err = fmt.Errorf("OMEMOMessage misses a required field")
 		return
 	}
-	if len(msg.dhPub) != curve25519.PointSize {
-		err = fmt.Errorf("DH public key MUST be of %d bytes", curve25519.PointSize)
+	if len(msg.dhPub) != 32 {
+		err = fmt.Errorf("DH public key MUST be of %d bytes", 32)
 	}
 
 	return

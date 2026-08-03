@@ -10,10 +10,9 @@ package x3dh
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"testing"
-
-	"golang.org/x/crypto/curve25519"
 )
 
 func TestCurve25519Duality(t *testing.T) {
@@ -25,10 +24,13 @@ func TestCurve25519Duality(t *testing.T) {
 	xPub := ed25519PublicKeyToCurve25519(edPub)
 	xPriv := ed25519PrivateKeyToCurve25519(edPriv)
 
-	xPubDeriv, err := curve25519.X25519(xPriv, curve25519.Basepoint)
+	curve := ecdh.X25519()
+	privateKey, err := curve.NewPrivateKey(xPriv)
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	xPubDeriv := privateKey.PublicKey().Bytes()
 
 	if !bytes.Equal(xPub, xPubDeriv) {
 		t.Fatalf("public keys differ, %x %x", xPub, xPubDeriv)
@@ -52,7 +54,16 @@ func TestEd25519Ecdh(t *testing.T) {
 	aliceXPriv := ed25519PrivateKeyToCurve25519(aliceEdPriv)
 	bobXPub := ed25519PublicKeyToCurve25519(bobEdPub)
 
-	aliceSk, err := curve25519.X25519(aliceXPriv, bobXPub)
+	curve := ecdh.X25519()
+	alicePrivKey, err := curve.NewPrivateKey(aliceXPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobPubKey, err := curve.NewPublicKey(bobXPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceSk, err := alicePrivKey.ECDH(bobPubKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +72,15 @@ func TestEd25519Ecdh(t *testing.T) {
 	bobXPriv := ed25519PrivateKeyToCurve25519(bobEdPriv)
 	aliceXPub := ed25519PublicKeyToCurve25519(aliceEdPub)
 
-	bobSk, err := curve25519.X25519(bobXPriv, aliceXPub)
+	bobPrivKey, err := curve.NewPrivateKey(bobXPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alicePubKey, err := curve.NewPublicKey(aliceXPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobSk, err := bobPrivKey.ECDH(alicePubKey)
 	if err != nil {
 		t.Fatal(err)
 	}
