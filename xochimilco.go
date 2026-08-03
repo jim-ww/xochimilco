@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2021 Alvar Penning
+// SPDX-FileCopyrightText: 2026 jim-ww
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -22,4 +23,9 @@
 // OMEMOKeyExchange would.
 //
 // 	[0] https://xmpp.org/extensions/xep-0384.html
+//
+// This package is based on Alvar Penning's xochimilco[1], which implements the
+// Signal Protocols with their own parameters.
+//
+// 	[1] https://github.com/oxzi/xochimilco
 package xochimilco

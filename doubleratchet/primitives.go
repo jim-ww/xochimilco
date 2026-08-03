@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2021 Alvar Penning
+// SPDX-FileCopyrightText: 2026 jim-ww
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -23,7 +24,7 @@ import (
 	"golang.org/x/crypto/curve25519"
 	"golang.org/x/crypto/hkdf"
 
-	"github.com/oxzi/xochimilco/internal/pkcs7"
+	"github.com/jim-ww/xochimilco/internal/pkcs7"
 )
 
 // dhKeyPair generates a new Elliptic Curve Diffie-Hellman key pair based on

@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2021 Alvar Penning
+// SPDX-FileCopyrightText: 2026 jim-ww
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -8,8 +9,8 @@ import (
 	"crypto/ed25519"
 	"fmt"
 
-	"github.com/oxzi/xochimilco/doubleratchet"
-	"github.com/oxzi/xochimilco/x3dh"
+	"github.com/jim-ww/xochimilco/doubleratchet"
+	"github.com/jim-ww/xochimilco/x3dh"
 )
 
 // Session between two parties to exchange encrypted messages.

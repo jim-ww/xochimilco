@@ -1,4 +1,4 @@
-module github.com/oxzi/xochimilco
+module github.com/jim-ww/xochimilco
 
 go 1.15
 

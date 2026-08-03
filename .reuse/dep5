@@ -1,7 +1,8 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: xochimilco
-Upstream-Contact: Alvar Penning <post@0x21.biz>
-Source: https://github.com/oxzi/xochimilco
+Upstream-Contact: jim-ww <jim.w2610@proton.me>
+Source: https://github.com/jim-ww/xochimilco
+Comment: Based on Alvar Penning's xochimilco, https://github.com/oxzi/xochimilco.
 
 Files: LICENSE
 Copyright: GNU GPL authors
@@ -9,6 +10,6 @@ License: GPL-3.0-or-later
 Comment: Golang's documentation tool requires this file..
 
 Files: README.md go.mod go.sum .github/workflows/*
-Copyright: Alvar Penning
+Copyright: Alvar Penning, jim-ww
 License: CC0-1.0
 Comment: Those files are secondary; I only want a header within the code.
