@@ -6,8 +6,8 @@ package doubleratchet
 
 import (
 	"bytes"
+	"crypto/aes"
 	"crypto/rand"
-	"crypto/sha256"
 	"testing"
 )
 
@@ -104,6 +104,33 @@ func TestRootKdfOutput(t *testing.T) {
 	}
 }
 
+// testEncrypt wraps encrypt with a dummy header, resulting in a serialized
+// OMEMOAuthenticatedMessage.
+func testEncrypt(msgKey, plaintext, associatedData []byte) (data []byte, err error) {
+	header := omemoMessage{
+		msgNo:  23,
+		prevNo: 42,
+		dhPub:  bytes.Repeat([]byte{0x17}, 32),
+	}
+
+	return encrypt(msgKey, header, plaintext, associatedData)
+}
+
+// testDecrypt parses a serialized OMEMOAuthenticatedMessage and wraps decrypt.
+func testDecrypt(msgKey, data, associatedData []byte) (plaintext []byte, err error) {
+	authMsg, err := parseOmemoAuthenticatedMessage(data)
+	if err != nil {
+		return
+	}
+
+	header, err := parseOmemoMessage(authMsg.message)
+	if err != nil {
+		return
+	}
+
+	return decrypt(msgKey, authMsg, header, associatedData)
+}
+
 func TestEncryptionDecryption(t *testing.T) {
 	msgKey := make([]byte, 32)
 	associatedData := make([]byte, 32)
@@ -115,12 +142,12 @@ func TestEncryptionDecryption(t *testing.T) {
 
 	plaintextIn := []byte("Lorem ipsum dolor sit amet, consectetur adipiscing elit.")
 
-	ciphertext, err := encrypt(msgKey, plaintextIn, associatedData)
+	ciphertext, err := testEncrypt(msgKey, plaintextIn, associatedData)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	plaintextOut, err := decrypt(msgKey, ciphertext, associatedData)
+	plaintextOut, err := testDecrypt(msgKey, ciphertext, associatedData)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +168,7 @@ func TestEncryptionDecryptionKeyOutOfSync(t *testing.T) {
 
 	plaintextIn := []byte("Lorem ipsum dolor sit amet, consectetur adipiscing elit.")
 
-	ciphertext, err := encrypt(msgKey, plaintextIn, associatedData)
+	ciphertext, err := testEncrypt(msgKey, plaintextIn, associatedData)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +178,7 @@ func TestEncryptionDecryptionKeyOutOfSync(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	plaintextOut, err := decrypt(msgKey, ciphertext, associatedData)
+	plaintextOut, err := testDecrypt(msgKey, ciphertext, associatedData)
 	if err != nil {
 		return
 	}
@@ -172,7 +199,7 @@ func TestEncryptionDecryptionAdOutOfSync(t *testing.T) {
 
 	plaintextIn := []byte("Lorem ipsum dolor sit amet, consectetur adipiscing elit.")
 
-	ciphertext, err := encrypt(msgKey, plaintextIn, associatedData)
+	ciphertext, err := testEncrypt(msgKey, plaintextIn, associatedData)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +209,7 @@ func TestEncryptionDecryptionAdOutOfSync(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	plaintextOut, err := decrypt(msgKey, ciphertext, associatedData)
+	plaintextOut, err := testDecrypt(msgKey, ciphertext, associatedData)
 	if err != nil {
 		return
 	}
@@ -203,17 +230,17 @@ func TestEncryptionDecryptionJitterCipher(t *testing.T) {
 
 	plaintextIn := []byte("Lorem ipsum dolor sit amet, consectetur adipiscing elit.")
 
-	ciphertext, err := encrypt(msgKey, plaintextIn, associatedData)
+	ciphertext, err := testEncrypt(msgKey, plaintextIn, associatedData)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Something went wrong within the ciphertext part.
-	for i := 0; i < len(ciphertext)-sha256.Size; i++ {
+	// Something went wrong within the ciphertext part, the message's tail.
+	for i := len(ciphertext) - aes.BlockSize; i < len(ciphertext); i++ {
 		ciphertext[i] ^= 0xff
 	}
 
-	plaintextOut, err := decrypt(msgKey, ciphertext, associatedData)
+	plaintextOut, err := testDecrypt(msgKey, ciphertext, associatedData)
 	if err != nil {
 		return
 	}
@@ -234,17 +261,17 @@ func TestEncryptionDecryptionJitterHmac(t *testing.T) {
 
 	plaintextIn := []byte("Lorem ipsum dolor sit amet, consectetur adipiscing elit.")
 
-	ciphertext, err := encrypt(msgKey, plaintextIn, associatedData)
+	ciphertext, err := testEncrypt(msgKey, plaintextIn, associatedData)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Something went wrong within the HMAC part.
-	for i := len(ciphertext) - sha256.Size; i < len(ciphertext); i++ {
+	// Something went wrong within the HMAC part, the message's first field.
+	for i := 2; i < 2+macSize; i++ {
 		ciphertext[i] ^= 0xff
 	}
 
-	plaintextOut, err := decrypt(msgKey, ciphertext, associatedData)
+	plaintextOut, err := testDecrypt(msgKey, ciphertext, associatedData)
 	if err != nil {
 		return
 	}

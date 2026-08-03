@@ -2,18 +2,18 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// This file implements trivial PKCS#7 padding, as needed for the internal
-// encryption in Double Ratchet's ENCRYPT/DECRYPT.
+// Package pkcs7 implements trivial PKCS#7 padding, as needed for the AES-CBC
+// encryption of both the Double Ratchet's ENCRYPT/DECRYPT and OMEMO's payload.
 
-package doubleratchet
+package pkcs7
 
 import (
 	"bytes"
 	"fmt"
 )
 
-// pkcs7Pad adds a PKCS#7 padding based on a given block size, RFC 5652.
-func pkcs7Pad(data []byte, blockSize int) (paddedData []byte, err error) {
+// Pad adds a PKCS#7 padding based on a given block size, RFC 5652.
+func Pad(data []byte, blockSize int) (paddedData []byte, err error) {
 	if blockSize <= 0 || blockSize > 255 {
 		return nil, fmt.Errorf("block size MUST be between 1 and 255")
 	}
@@ -24,8 +24,8 @@ func pkcs7Pad(data []byte, blockSize int) (paddedData []byte, err error) {
 	return
 }
 
-// pkcs7Unpad strips a PKCS#7 padding based on a given block size, RFC 5652.
-func pkcs7Unpad(paddedData []byte, blockSize int) (data []byte, err error) {
+// Unpad strips a PKCS#7 padding based on a given block size, RFC 5652.
+func Unpad(paddedData []byte, blockSize int) (data []byte, err error) {
 	paddedDataLen := len(paddedData)
 
 	if blockSize <= 0 || blockSize > 255 {

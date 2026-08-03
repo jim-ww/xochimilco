@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"encoding"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"strings"
 )
@@ -100,44 +101,54 @@ func unmarshalMessage(in string) (t messageType, m interface{}, err error) {
 }
 
 // offerMessage is the initial sessOffer message, announcing Alice's public
-// Ed25519 Identity Key (32 byte), her X25519 signed prekey (32 byte), and the
-// signature (64 bytes).
+// Ed25519 Identity Key (32 byte), her X25519 signed prekey (32 byte), her
+// X25519 one-time prekey (32 byte), and the signed prekey's signature (64
+// byte). This is Xochimilco's equivalent of an OMEMO bundle, reduced to the one
+// signed prekey and the one one-time prekey of this session.
 type offerMessage struct {
 	idKey []byte
 	spKey []byte
+	opKey []byte
 	spSig []byte
 }
 
+// offerMessageLen is an offerMessage's byte length.
+const offerMessageLen = 32 + 32 + 32 + 64
+
 func (msg offerMessage) MarshalBinary() (data []byte, err error) {
-	data = make([]byte, 32+32+64)
+	data = make([]byte, offerMessageLen)
 
 	copy(data[:32], msg.idKey)
 	copy(data[32:64], msg.spKey)
-	copy(data[64:], msg.spSig)
+	copy(data[64:96], msg.opKey)
+	copy(data[96:], msg.spSig)
 
 	return
 }
 
 func (msg *offerMessage) UnmarshalBinary(data []byte) (err error) {
-	if len(data) != 32+32+64 {
-		return fmt.Errorf("sessOffer payload MUST be of 128 byte")
+	if len(data) != offerMessageLen {
+		return fmt.Errorf("sessOffer payload MUST be of %d byte", offerMessageLen)
 	}
 
 	msg.idKey = make([]byte, 32)
 	msg.spKey = make([]byte, 32)
+	msg.opKey = make([]byte, 32)
 	msg.spSig = make([]byte, 64)
 
 	copy(msg.idKey, data[:32])
 	copy(msg.spKey, data[32:64])
-	copy(msg.spSig, data[64:])
+	copy(msg.opKey, data[64:96])
+	copy(msg.spSig, data[96:])
 
 	return
 }
 
 // ackMessage is the second sessAck message for Bob to acknowledge Alice's
 // sessOffer, finishing X3DH and starting his Double Ratchet. The fields are
-// Bob's Ed25519 public key (32 byte), his ephemeral X25519 key (32 byte) and a
-// nonsense initial ciphertext.
+// Bob's Ed25519 public key (32 byte), his ephemeral X25519 key (32 byte) and an
+// initial key transport message, an OMEMOAuthenticatedMessage without a
+// payload.
 type ackMessage struct {
 	idKey  []byte
 	eKey   []byte
@@ -171,15 +182,45 @@ func (msg *ackMessage) UnmarshalBinary(data []byte) (err error) {
 }
 
 // dataMessage is the sessData message for the bidirectional exchange of
-// encrypted ciphertext. Thus, its length is dynamic.
-type dataMessage []byte
+// encrypted data. As OMEMO demands, the payload is encrypted with a fresh
+// random key while only this key material - the key and the payload's
+// authentication tag - is passed through the Double Ratchet.
+//
+// The keyMaterial field holds an OMEMOAuthenticatedMessage, the payload field
+// the AES-256-CBC encrypted payload. Both are of a dynamic length. Thus, the
+// keyMaterial's length is prefixed as an uint16.
+type dataMessage struct {
+	keyMaterial []byte
+	payload     []byte
+}
 
 func (msg dataMessage) MarshalBinary() (data []byte, err error) {
-	return msg, nil
+	if len(msg.keyMaterial) >= 1<<16 {
+		return nil, fmt.Errorf("sessData's key material MUST be shorter than %d byte", 1<<16)
+	}
+
+	data = make([]byte, 2, 2+len(msg.keyMaterial)+len(msg.payload))
+	binary.BigEndian.PutUint16(data, uint16(len(msg.keyMaterial)))
+
+	data = append(data, msg.keyMaterial...)
+	data = append(data, msg.payload...)
+
+	return
 }
 
 func (msg *dataMessage) UnmarshalBinary(data []byte) (err error) {
-	*msg = data
+	if len(data) < 2 {
+		return fmt.Errorf("sessData payload is too short")
+	}
+
+	keyMaterialLen := int(binary.BigEndian.Uint16(data[:2]))
+	if len(data) < 2+keyMaterialLen {
+		return fmt.Errorf("sessData payload is shorter than its key material")
+	}
+
+	msg.keyMaterial = data[2 : 2+keyMaterialLen]
+	msg.payload = data[2+keyMaterialLen:]
+
 	return
 }
 

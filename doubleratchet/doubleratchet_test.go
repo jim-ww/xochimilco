@@ -122,6 +122,33 @@ func TestDoubleRatchetLoss(t *testing.T) {
 	}
 }
 
+// TestDoubleRatchetMaxSkip checks OMEMO's limit of message keys to be skipped
+// by a single message.
+func TestDoubleRatchetMaxSkip(t *testing.T) {
+	alice, bob := testDoubleRatchetSetup(t)
+
+	// Synchronize both ratchets.
+	ciphertext, err := alice.Encrypt([]byte("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bob.Decrypt(ciphertext); err != nil {
+		t.Fatal(err)
+	}
+
+	// Alice's messages are all lost but the last one.
+	for i := 0; i < maxSkip+2; i++ {
+		ciphertext, err = alice.Encrypt([]byte("lost"))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := bob.Decrypt(ciphertext); err == nil {
+		t.Fatalf("skipping more than %d message keys did not error", maxSkip)
+	}
+}
+
 func TestDoubleRatchetOutOfOrder(t *testing.T) {
 	alice, bob := testDoubleRatchetSetup(t)
 	actions := []struct {

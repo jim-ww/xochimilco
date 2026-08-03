@@ -2,43 +2,68 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package doubleratchet implements a variant of the Double Ratchet Algorithm.
+// Package doubleratchet implements the Double Ratchet Algorithm as profiled by
+// OMEMO, XEP-0384 version 0.9[1].
 //
 // The Double Ratchet Algorithm by Perrin and Marlinspike[0] is to be used by
 // two parties to exchange encrypted messages based on a shared secret. Thus, a
 // key agreement protocol needs to be used first, e.g., X3DH as also implemented
 // in this repository.
 //
-// The following implementation decisions were made; always following the
-// recommendations within the specification.
+// OMEMO fixes the specification's parameters as follows.
 //
 // For the Diffie-Hellman key exchange, X25519 based on Curve25519 is used.
 //
 // The key derivation functions, both for the root key chain as well as the
-// sending and receiving chains, are based on SHA-256. This hash algorithm was
-// chosen over SHA-512 to save 32 bytes. The root key's KDF is an HKDF and the
-// other KDF uses an HMAC, as recommended by the specification.
+// sending and receiving chains, are based on SHA-256. KDF_RK is an HKDF with
+// the "OMEMO Root Chain" info, KDF_CK is an HMAC keyed by the chain key with
+// the single byte constants 0x01 for the message key and 0x02 for the next
+// chain key.
 //
-// For AEAC encryption, AES-256 is used in CBC mode. To fit the AES block size,
-// the input is padded with PKCS#7. Finally, an HMAC is attached.
+// For AEAD encryption, AES-256 is used in CBC mode. To fit the AES block size,
+// the input is padded with PKCS#7. The authentication tag is an HMAC-SHA-256
+// over the associated data concatenated with the serialized OMEMOMessage,
+// truncated to 16 bytes.
 //
 // This implementation does not perform the optional header encryption. Each
 // message header contains the sender's current DH public key next to its
 // position within the current sending chain and the previous chain length.
-// This data is not confidential.
+// This data is not confidential. Headers and ciphertexts are exchanged as
+// OMEMO's OMEMOMessage and OMEMOAuthenticatedMessage structures, encoded as
+// Protocol Buffers.
 //
-// A buffer to allow skipping lost or out-of-order messages is implemented to
-// support up to eight previous chains, with 32 skipped messages in each. This
-// is a compromise between a very lossy link and the possibility for an attacker
-// to reserve lots of memory on the victim's machine.
+// A buffer to allow skipping lost or out-of-order messages is implemented,
+// holding OMEMO's recommendation of 1000 skipped message keys per session,
+// discarded on a FIFO basis. Furthermore, a single message MUST NOT skip more
+// than 1000 message keys. This is a compromise between a very lossy link and
+// the possibility for an attacker to reserve lots of memory resp. burn CPU
+// cycles on the victim's machine.
 //
 // 	[0] https://signal.org/docs/specifications/doubleratchet/
+// 	[1] https://xmpp.org/extensions/xep-0384.html
 //
 package doubleratchet
 
 import (
 	"crypto/subtle"
 	"fmt"
+)
+
+const (
+	// rootChainInfo is the HKDF info of KDF_RK, as demanded by OMEMO.
+	rootChainInfo = "OMEMO Root Chain"
+
+	// msgKeyMaterialInfo is the HKDF info to derive the encryption key,
+	// authentication key and IV from a message key, as demanded by OMEMO.
+	msgKeyMaterialInfo = "OMEMO Message Key Material"
+
+	// macSize is the length of a truncated authentication tag; OMEMO demands
+	// tags of 16 bytes / 128 bits.
+	macSize = 16
+
+	// maxSkip is the maximum amount of message keys to be skipped by a single
+	// message. The Double Ratchet Algorithm specification names this MAX_SKIP.
+	maxSkip = 1000
 )
 
 // DoubleRatchet implements the Double Ratchet Algorithm.
@@ -63,9 +88,9 @@ type DoubleRatchet struct {
 	chainKeySend []byte
 	chainKeyRecv []byte
 
-	sendNo     int
-	recvNo     int
-	prevSendNo int
+	sendNo     uint32
+	recvNo     uint32
+	prevSendNo uint32
 
 	msgKeyBuffer *keyBuffer
 }
@@ -135,33 +160,22 @@ func (dr *DoubleRatchet) Encrypt(plaintext []byte) (ciphertext []byte, err error
 		return
 	}
 
-	h := header{
+	header := omemoMessage{
 		dhPub:  dr.dhr.dhPub,
 		prevNo: dr.prevSendNo,
 		msgNo:  dr.sendNo,
 	}
 	dr.sendNo++
 
-	hData, err := h.marshal()
-	if err != nil {
-		return
-	}
-
-	ciphertext, err = encrypt(msgKey, plaintext, dr.associatedData)
-	if err != nil {
-		return
-	}
-
-	ciphertext = append(hData, ciphertext...)
-	return
+	return encrypt(msgKey, header, plaintext, dr.associatedData)
 }
 
 // skipMsgKeys caches future message keys in the current receiving chain.
 //
 // This might be necessary if received messages are either lost or out of order.
-func (dr *DoubleRatchet) skipMsgKeys(until int) (err error) {
-	if dr.recvNo+maxSkipElements < until {
-		return fmt.Errorf("cannot skip until %d, maximum is %d", until, dr.recvNo+maxSkipElements)
+func (dr *DoubleRatchet) skipMsgKeys(until uint32) (err error) {
+	if until > dr.recvNo+maxSkip {
+		return fmt.Errorf("cannot skip until %d, maximum is %d", until, dr.recvNo+maxSkip)
 	}
 
 	// Cannot skip messages without an existing receiving chain. This happens in
@@ -183,27 +197,28 @@ func (dr *DoubleRatchet) skipMsgKeys(until int) (err error) {
 	return
 }
 
-// Decrypt a ciphertext from the other party.
+// Decrypt an OMEMOAuthenticatedMessage from the other party.
 //
 // The encryption is an AEAD encryption. Thus, a changed message should be
 // detected and result in an error.
 func (dr *DoubleRatchet) Decrypt(ciphertext []byte) (plaintext []byte, err error) {
-	if len(ciphertext) <= headerLen {
-		return nil, fmt.Errorf("ciphertext is too short")
-	}
-
-	h, err := parseHeader(ciphertext[:headerLen])
+	authMsg, err := parseOmemoAuthenticatedMessage(ciphertext)
 	if err != nil {
 		return
 	}
 
-	if subtle.ConstantTimeCompare(h.dhPub, dr.peerDhPub) != 1 {
-		err = dr.skipMsgKeys(h.prevNo)
+	header, err := parseOmemoMessage(authMsg.message)
+	if err != nil {
+		return
+	}
+
+	if subtle.ConstantTimeCompare(header.dhPub, dr.peerDhPub) != 1 {
+		err = dr.skipMsgKeys(header.prevNo)
 		if err != nil {
 			return
 		}
 
-		dr.peerDhPub = h.dhPub
+		dr.peerDhPub = header.dhPub
 
 		err = dr.dhStep()
 		if err != nil {
@@ -213,20 +228,20 @@ func (dr *DoubleRatchet) Decrypt(ciphertext []byte) (plaintext []byte, err error
 
 	var msgKey []byte
 	switch {
-	case h.msgNo < dr.recvNo:
-		msgKey, err = dr.msgKeyBuffer.find(h.dhPub, h.msgNo)
+	case header.msgNo < dr.recvNo:
+		msgKey, err = dr.msgKeyBuffer.find(header.dhPub, header.msgNo)
 		if err != nil {
 			return
 		}
 
-	case h.msgNo > dr.recvNo:
-		err = dr.skipMsgKeys(h.msgNo)
+	case header.msgNo > dr.recvNo:
+		err = dr.skipMsgKeys(header.msgNo)
 		if err != nil {
 			return
 		}
 		fallthrough
 
-	case h.msgNo == dr.recvNo:
+	case header.msgNo == dr.recvNo:
 		dr.chainKeyRecv, msgKey, err = chainKdf(dr.chainKeyRecv)
 		if err != nil {
 			return
@@ -234,6 +249,5 @@ func (dr *DoubleRatchet) Decrypt(ciphertext []byte) (plaintext []byte, err error
 		dr.recvNo++
 	}
 
-	plaintext, err = decrypt(msgKey, ciphertext[headerLen:], dr.associatedData)
-	return
+	return decrypt(msgKey, authMsg, header, dr.associatedData)
 }

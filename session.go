@@ -6,7 +6,6 @@ package xochimilco
 
 import (
 	"crypto/ed25519"
-	"crypto/rand"
 	"fmt"
 
 	"github.com/oxzi/xochimilco/doubleratchet"
@@ -47,6 +46,10 @@ type Session struct {
 	// spkPub / spkPriv is the X3DH signed prekey for our opening party.
 	spkPub, spkPriv []byte
 
+	// opkPub / opkPriv is the X3DH one-time prekey for our opening party.
+	// OMEMO demands that each key agreement uses a one-time prekey.
+	opkPub, opkPriv []byte
+
 	// doubleRatchet is the internal Double Ratchet.
 	doubleRatchet *doubleratchet.DoubleRatchet
 }
@@ -61,12 +64,18 @@ func (sess *Session) Offer() (offerMsg string, err error) {
 		return
 	}
 
-	sess.spkPub = spkPub
-	sess.spkPriv = spkPriv
+	opkPub, opkPriv, err := x3dh.CreateNewOpk()
+	if err != nil {
+		return
+	}
+
+	sess.spkPub, sess.spkPriv = spkPub, spkPriv
+	sess.opkPub, sess.opkPriv = opkPub, opkPriv
 
 	offer := offerMessage{
 		idKey: sess.IdentityKey.Public().(ed25519.PublicKey),
 		spKey: spkPub,
+		opKey: opkPub,
 		spSig: spkSig,
 	}
 	offerMsg, err = marshalMessage(sessOffer, offer)
@@ -95,7 +104,7 @@ func (sess *Session) Acknowledge(offerMsg string) (ackMsg string, err error) {
 	}
 
 	sessKey, associatedData, ekPub, err := x3dh.CreateInitialMessage(
-		sess.IdentityKey, offer.idKey, offer.spKey, offer.spSig)
+		sess.IdentityKey, offer.idKey, offer.spKey, offer.spSig, offer.opKey)
 	if err != nil {
 		return
 	}
@@ -105,12 +114,14 @@ func (sess *Session) Acknowledge(offerMsg string) (ackMsg string, err error) {
 		return
 	}
 
-	// This will be padded up to 32 bytes for AES-256.
-	initialPayload := make([]byte, 23)
-	if _, err = rand.Read(initialPayload); err != nil {
+	// A key transport message without a payload synchronizes the Double
+	// Ratchet's state. Its key material is generated as for a regular message,
+	// but the empty payload's ciphertext is discarded.
+	keyMaterial, _, err := encryptPayload(nil)
+	if err != nil {
 		return
 	}
-	initialCiphertext, err := sess.doubleRatchet.Encrypt(initialPayload)
+	initialCiphertext, err := sess.doubleRatchet.Encrypt(keyMaterial)
 	if err != nil {
 		return
 	}
@@ -140,7 +151,7 @@ func (sess *Session) receiveAck(ack *ackMessage) (isEstablished bool, err error)
 	}
 
 	sessKey, associatedData, err := x3dh.ReceiveInitialMessage(
-		sess.IdentityKey, ack.idKey, sess.spkPriv, ack.eKey)
+		sess.IdentityKey, ack.idKey, sess.spkPriv, sess.opkPriv, ack.eKey)
 	if err != nil {
 		return
 	}
@@ -151,7 +162,10 @@ func (sess *Session) receiveAck(ack *ackMessage) (isEstablished bool, err error)
 		return
 	}
 
+	// Both the signed prekey and, as OMEMO demands, the used one-time prekey
+	// MUST NOT be used again.
 	sess.spkPub, sess.spkPriv = nil, nil
+	sess.opkPub, sess.opkPriv = nil, nil
 
 	_, err = sess.doubleRatchet.Decrypt(ack.cipher)
 	if err != nil {
@@ -169,9 +183,12 @@ func (sess *Session) receiveData(data *dataMessage) (plaintext []byte, err error
 		return
 	}
 
-	ciphertext := []byte(*data)
-	plaintext, err = sess.doubleRatchet.Decrypt(ciphertext)
-	return
+	keyMaterial, err := sess.doubleRatchet.Decrypt(data.keyMaterial)
+	if err != nil {
+		return
+	}
+
+	return decryptPayload(keyMaterial, data.payload)
 }
 
 // Receive an incoming message.
@@ -218,12 +235,23 @@ func (sess *Session) Send(plaintext []byte) (dataMsg string, err error) {
 		return
 	}
 
-	ciphertext, err := sess.doubleRatchet.Encrypt(plaintext)
+	// As OMEMO demands, the payload is encrypted with a fresh random key. Only
+	// this key and the payload's authentication tag are passed through the
+	// Double Ratchet.
+	keyMaterial, payload, err := encryptPayload(plaintext)
 	if err != nil {
 		return
 	}
 
-	dataMsg, err = marshalMessage(sessData, dataMessage(ciphertext))
+	ciphertext, err := sess.doubleRatchet.Encrypt(keyMaterial)
+	if err != nil {
+		return
+	}
+
+	dataMsg, err = marshalMessage(sessData, dataMessage{
+		keyMaterial: ciphertext,
+		payload:     payload,
+	})
 	return
 }
 
@@ -232,6 +260,7 @@ func (sess *Session) Send(plaintext []byte) (dataMsg string, err error) {
 // This resets the internal state. Thus, the same Session might be reused.
 func (sess *Session) Close() (closeMsg string, err error) {
 	sess.spkPub, sess.spkPriv = nil, nil
+	sess.opkPub, sess.opkPriv = nil, nil
 	sess.doubleRatchet = nil
 
 	closeMsg, err = marshalMessage(sessClose, closeMessage{0xff})

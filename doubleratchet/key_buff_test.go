@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-func TestKeyBufferFill(t *testing.T) {
-	dhKeys := make([][]byte, maxSkipChains)
+func TestKeyBufferFind(t *testing.T) {
+	dhKeys := make([][]byte, 4)
 	for i := 0; i < len(dhKeys); i++ {
 		dhKeys[i] = make([]byte, 32)
 		if _, err := rand.Read(dhKeys[i]); err != nil {
@@ -22,43 +22,58 @@ func TestKeyBufferFill(t *testing.T) {
 	kb := newKeyBuffer()
 
 	if _, err := kb.find([]byte{0xFF}, 0); err == nil {
-		t.Fatal("found non existing dh map")
+		t.Fatal("found non existing dh key")
 	}
 	if _, err := kb.find(dhKeys[0], 1); err == nil {
 		t.Fatal("found non existing message key")
 	}
 
-	for _, dhKey := range dhKeys {
-		kb.insert(dhKey, 0, []byte{0})
+	for i, dhKey := range dhKeys {
+		kb.insert(dhKey, 0, []byte{byte(i)})
 	}
 
 	if _, err := kb.find([]byte{0xFF}, 0); err == nil {
-		t.Fatal("found non existing dh map")
+		t.Fatal("found non existing dh key")
 	}
 	if _, err := kb.find(dhKeys[0], 1); err == nil {
 		t.Fatal("found non existing message key")
 	}
 
-	for _, dhKey := range dhKeys {
+	for i, dhKey := range dhKeys {
 		if msgKey, err := kb.find(dhKey, 0); err != nil {
 			t.Fatal(err)
-		} else if !bytes.Equal(msgKey, []byte{0}) {
+		} else if !bytes.Equal(msgKey, []byte{byte(i)}) {
 			t.Fatal("keys differ")
 		}
 	}
+}
 
-	kb.insert([]byte{0x00}, 0, []byte{0})
-	hits := 0
-	for _, dhKey := range dhKeys {
-		if _, err := kb.find(dhKey, 0); err == nil {
-			hits++
+// TestKeyBufferFifo checks the FIFO eviction once the buffer is filled up, as
+// OMEMO demands.
+func TestKeyBufferFifo(t *testing.T) {
+	dhKey := make([]byte, 32)
+	if _, err := rand.Read(dhKey); err != nil {
+		t.Fatal(err)
+	}
+
+	kb := newKeyBuffer()
+	for i := 0; i < maxSkipKeys+10; i++ {
+		kb.insert(dhKey, uint32(i), []byte{byte(i)})
+	}
+
+	if len(kb.keys) != maxSkipKeys {
+		t.Fatalf("buffer holds %d keys", len(kb.keys))
+	}
+
+	for i := 0; i < 10; i++ {
+		if _, err := kb.find(dhKey, uint32(i)); err == nil {
+			t.Errorf("message key %d should have been discarded", i)
 		}
 	}
-	if hits != maxSkipChains-1 {
-		t.Fatalf("got %d hits", hits)
-	}
 
-	if _, err := kb.find(dhKeys[0], 0); err == nil {
-		t.Fatal("first dh keypair should be overwritten")
+	for i := 10; i < maxSkipKeys+10; i++ {
+		if _, err := kb.find(dhKey, uint32(i)); err != nil {
+			t.Errorf("message key %d is missing: %v", i, err)
+		}
 	}
 }

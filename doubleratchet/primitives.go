@@ -3,9 +3,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // This file implements the external functions required by the Double Ratchet
-// specification, listed in section 3.1 and 5.2. The recommended algorithms were
-// used. SHA-256 was chosen over SHA-512 to save 32 bytes. Furthermore,
-// Curve25519 was favored over Curve448 due to its availability.
+// specification, listed in section 3.1 and 5.2. The algorithms and constants
+// are those defined by OMEMO, XEP-0384: Curve25519 as the elliptic curve,
+// SHA-256 as the hash function and AES-256-CBC with a truncated HMAC-SHA-256 as
+// the authenticated encryption.
 
 package doubleratchet
 
@@ -21,6 +22,8 @@ import (
 
 	"golang.org/x/crypto/curve25519"
 	"golang.org/x/crypto/hkdf"
+
+	"github.com/oxzi/xochimilco/internal/pkcs7"
 )
 
 // dhKeyPair generates a new Elliptic Curve Diffie-Hellman key pair based on
@@ -55,7 +58,8 @@ func dh(privKey, pubKey []byte) (sharedSec []byte, err error) {
 // output of applying a KDF keyed by a 32-byte chain key to some constant.
 //
 // Internally an HMAC with SHA-256 is used to derive the two keys from the
-// previous chain key. The used constants are 0x00 and 0x01.
+// previous chain key. As demanded by OMEMO, the single byte constant 0x01
+// produces the message key and 0x02 the next chain key.
 //
 // The Double Ratchet Algorithm specification names this function KDF_CK.
 func chainKdf(ckIn []byte) (ckOut, msgKey []byte, err error) {
@@ -63,12 +67,15 @@ func chainKdf(ckIn []byte) (ckOut, msgKey []byte, err error) {
 		return nil, nil, fmt.Errorf("input chain key MUST be of 32 bytes")
 	}
 
-	for i, k := range []*[]byte{&ckOut, &msgKey} {
+	for _, kdfStep := range []struct {
+		constant byte
+		key      *[]byte
+	}{{0x01, &msgKey}, {0x02, &ckOut}} {
 		mac := hmac.New(sha256.New, ckIn)
-		if _, err = mac.Write([]byte{byte(i)}); err != nil {
+		if _, err = mac.Write([]byte{kdfStep.constant}); err != nil {
 			return
 		}
-		*k = mac.Sum(nil)
+		*kdfStep.key = mac.Sum(nil)
 	}
 
 	return
@@ -78,7 +85,7 @@ func chainKdf(ckIn []byte) (ckOut, msgKey []byte, err error) {
 // applying a KDF keyed by a 32-byte root key to a Diffie-Hellman output.
 //
 // Internally an HKDF with SHA-256 is used, using dh as the secret, rkIn as the
-// salt and 0x02 as the info.
+// salt and OMEMO's "OMEMO Root Chain" as the info.
 //
 // The Double Ratchet Algorithm specification names this function KDF_RK.
 func rootKdf(rkIn, dh []byte) (rkOut, ck []byte, err error) {
@@ -86,7 +93,7 @@ func rootKdf(rkIn, dh []byte) (rkOut, ck []byte, err error) {
 		return nil, nil, fmt.Errorf("input chain key MUST be of 32 bytes")
 	}
 
-	kdf := hkdf.New(sha256.New, dh, rkIn, []byte{0x02})
+	kdf := hkdf.New(sha256.New, dh, rkIn, []byte(rootChainInfo))
 	for _, k := range []*[]byte{&rkOut, &ck} {
 		*k = make([]byte, 32)
 		if _, err = io.ReadFull(kdf, *k); err != nil {
@@ -101,9 +108,10 @@ func rootKdf(rkIn, dh []byte) (rkOut, ck []byte, err error) {
 // encryption key, authentication key and IV from a message key.
 //
 // Because of those parameter's origin, the message key, they are necessary for
-// both encryption and decryption. Internally an HKDF based on SHA-256 is used.
-// The field's length are fitted for AES256 and SHA-256. Furthermore, the HKDF's
-// info is 0x03.
+// both encryption and decryption. As demanded by OMEMO, an HKDF based on
+// SHA-256 generates 80 bytes from the message key, 256 zero-bits as the salt
+// and "OMEMO Message Key Material" as the info. Those 80 bytes are divided into
+// a 32-byte encryption key, a 32-byte authentication key and a 16-byte IV.
 func encryptParams(msgKey []byte) (encKey, authKey, iv []byte, err error) {
 	if len(msgKey) != 32 {
 		err = fmt.Errorf("message key MUST be of 32 bytes")
@@ -114,7 +122,7 @@ func encryptParams(msgKey []byte) (encKey, authKey, iv []byte, err error) {
 	authKey = make([]byte, 32)
 	iv = make([]byte, aes.BlockSize)
 
-	kdf := hkdf.New(sha256.New, msgKey, bytes.Repeat([]byte{0x00}, sha256.Size), []byte{0x03})
+	kdf := hkdf.New(sha256.New, msgKey, bytes.Repeat([]byte{0x00}, sha256.Size), []byte(msgKeyMaterialInfo))
 	for _, k := range []*[]byte{&encKey, &authKey, &iv} {
 		if _, err = io.ReadFull(kdf, *k); err != nil {
 			return
@@ -124,24 +132,40 @@ func encryptParams(msgKey []byte) (encKey, authKey, iv []byte, err error) {
 	return
 }
 
-// encrypt returns the AEAD encryption of plaintext with a message key. The
-// associated data is authenticated but is not included in the ciphertext.
+// authenticate calculates the truncated HMAC-SHA-256 over the associated data
+// concatenated with a serialized OMEMOMessage, as OMEMO demands.
+func authenticate(authKey, associatedData, omemoMsg []byte) (tag []byte, err error) {
+	mac := hmac.New(sha256.New, authKey)
+	if _, err = mac.Write(associatedData); err != nil {
+		return
+	}
+	if _, err = mac.Write(omemoMsg); err != nil {
+		return
+	}
+
+	return mac.Sum(nil)[:macSize], nil
+}
+
+// encrypt returns the AEAD encryption of plaintext with a message key, packed
+// into an OMEMOAuthenticatedMessage. The associated data is authenticated but
+// is not included in the ciphertext.
 //
 // First, a triple of an encryption key, an authentication key and an IV will be
 // generated by the encryptParams function. Based on this parameters, the PKCS#7
-// padded plaintext will be encrypted with AES256 in the CBC mode. The
-// encryption key and IV from before will be used. Second, the associated data
-// will be fed into a SHA-256 HMAC with the authentication key. The AES256
-// cipher text will be concatenated with the HMAC's result as the final result.
+// padded plaintext will be encrypted with AES256 in the CBC mode. Second, the
+// ciphertext is placed within the header's OMEMOMessage, which is serialized
+// and, prefixed by the associated data, fed into a SHA-256 HMAC with the
+// authentication key. Finally, both the serialized OMEMOMessage and the
+// truncated HMAC are packed into an OMEMOAuthenticatedMessage.
 //
 // The Double Ratchet Algorithm specification names this function ENCRYPT.
-func encrypt(msgKey, plaintext, associatedData []byte) (ciphertext []byte, err error) {
+func encrypt(msgKey []byte, header omemoMessage, plaintext, associatedData []byte) (data []byte, err error) {
 	encKey, authKey, iv, err := encryptParams(msgKey)
 	if err != nil {
 		return
 	}
 
-	padded, err := pkcs7Pad(plaintext, aes.BlockSize)
+	padded, err := pkcs7.Pad(plaintext, aes.BlockSize)
 	if err != nil {
 		return
 	}
@@ -151,65 +175,60 @@ func encrypt(msgKey, plaintext, associatedData []byte) (ciphertext []byte, err e
 		return
 	}
 
-	aesCipher := make([]byte, len(padded))
+	header.ciphertext = make([]byte, len(padded))
 	mode := cipher.NewCBCEncrypter(block, iv)
-	mode.CryptBlocks(aesCipher, padded)
+	mode.CryptBlocks(header.ciphertext, padded)
 
-	mac := hmac.New(sha256.New, authKey)
-	if _, err = mac.Write(associatedData); err != nil {
+	// The OMEMOMessage MUST be serialized exactly once; both the authentication
+	// and the resulting message use this byte sequence.
+	omemoMsg, err := header.marshal(true)
+	if err != nil {
 		return
 	}
 
-	ciphertext = mac.Sum(aesCipher)
-	return
+	tag, err := authenticate(authKey, associatedData, omemoMsg)
+	if err != nil {
+		return
+	}
+
+	return omemoAuthenticatedMessage{mac: tag, message: omemoMsg}.marshal()
 }
 
-// decrypt returns the AEAD decryption of ciphertext with a message key.
+// decrypt returns the AEAD decryption of an OMEMOAuthenticatedMessage with a
+// message key. The header is the already parsed OMEMOMessage carried within.
 //
 // This function does the same as encrypt, just in reverse. Due to the same
-// message key and associated data, the same keys will be generated. Thus, on
-// the one hand, the AES256 decryption can be performed. On the other hand, the
-// same HMAC will be calculated and compared.
+// message key and associated data, the same keys will be generated. Thus, the
+// same HMAC can be calculated and compared before performing the AES256
+// decryption.
 //
 // The Double Ratchet Algorithm specification names this function DECRYPT.
-func decrypt(msgKey, ciphertext, associatedData []byte) (plaintext []byte, err error) {
+func decrypt(msgKey []byte, authMsg omemoAuthenticatedMessage, header omemoMessage, associatedData []byte) (plaintext []byte, err error) {
 	encKey, authKey, iv, err := encryptParams(msgKey)
 	if err != nil {
 		return
 	}
 
-	block, err := aes.NewCipher(encKey)
+	tag, err := authenticate(authKey, associatedData, authMsg.message)
 	if err != nil {
 		return
 	}
-
-	if len(ciphertext)-sha256.Size < 0 {
-		return nil, fmt.Errorf("ciphertext is too short")
-	}
-
-	aesCipher := ciphertext[:len(ciphertext)-sha256.Size]
-	if len(aesCipher)%aes.BlockSize != 0 {
-		return nil, fmt.Errorf("ciphertext is not aligned to block size")
-	}
-
-	padded := make([]byte, len(aesCipher))
-	mode := cipher.NewCBCDecrypter(block, iv)
-	mode.CryptBlocks(padded, aesCipher)
-
-	plaintext, err = pkcs7Unpad(padded, aes.BlockSize)
-	if err != nil {
-		return
-	}
-
-	mac := hmac.New(sha256.New, authKey)
-	if _, err = mac.Write(associatedData); err != nil {
-		return
-	}
-	macExpect := mac.Sum(nil)
-
-	if !hmac.Equal(ciphertext[len(aesCipher):], macExpect) {
+	if !hmac.Equal(authMsg.mac, tag) {
 		return nil, fmt.Errorf("HMAC differs")
 	}
 
-	return
+	block, err := aes.NewCipher(encKey)
+	if err != nil {
+		return
+	}
+
+	if len(header.ciphertext) == 0 || len(header.ciphertext)%aes.BlockSize != 0 {
+		return nil, fmt.Errorf("ciphertext is not aligned to block size")
+	}
+
+	padded := make([]byte, len(header.ciphertext))
+	mode := cipher.NewCBCDecrypter(block, iv)
+	mode.CryptBlocks(padded, header.ciphertext)
+
+	return pkcs7.Unpad(padded, aes.BlockSize)
 }

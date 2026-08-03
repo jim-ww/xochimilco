@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package doubleratchet
+package pkcs7
 
 import (
 	"bytes"
@@ -29,7 +29,7 @@ func TestPkcs7Pad(t *testing.T) {
 
 	for _, testcase := range testcases {
 		data := bytes.Repeat([]byte{0xAA}, testcase.dataLen)
-		paddedData, err := pkcs7Pad(data, testcase.blockSize)
+		paddedData, err := Pad(data, testcase.blockSize)
 
 		if (err != nil) != testcase.isError {
 			t.Errorf("%#v resulted in err %v", testcase, err)
@@ -58,12 +58,12 @@ func TestPkcs7RoundTrip(t *testing.T) {
 
 	for _, testcase := range testcases {
 		dataIn := bytes.Repeat([]byte{0xAA}, testcase.dataLen)
-		paddedData, err := pkcs7Pad(dataIn, testcase.blockSize)
+		paddedData, err := Pad(dataIn, testcase.blockSize)
 		if err != nil {
 			t.Errorf("%#v cannot be padded, %v", testcase, err)
 		}
 
-		dataOut, err := pkcs7Unpad(paddedData, testcase.blockSize)
+		dataOut, err := Unpad(paddedData, testcase.blockSize)
 		if err != nil {
 			t.Errorf("%#v cannot be unpadded, %v", testcase, err)
 		}
@@ -76,14 +76,14 @@ func TestPkcs7RoundTrip(t *testing.T) {
 
 func TestPkcs7UnpadInvalid(t *testing.T) {
 	data := bytes.Repeat([]byte{0xAA}, 42)
-	paddedData, err := pkcs7Pad(data, 16)
+	paddedData, err := Pad(data, 16)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// invalid total length
 	paddedDataInvalidLen := append(paddedData, 0x00)
-	if _, err := pkcs7Unpad(paddedDataInvalidLen, 16); err == nil {
+	if _, err := Unpad(paddedDataInvalidLen, 16); err == nil {
 		t.Errorf("%v should have failed", paddedDataInvalidLen)
 	}
 
@@ -91,7 +91,7 @@ func TestPkcs7UnpadInvalid(t *testing.T) {
 	paddedDataCorrupted := make([]byte, len(paddedData))
 	copy(paddedDataCorrupted, paddedData)
 	paddedDataCorrupted[len(paddedDataCorrupted)-2] = 0x00
-	if _, err := pkcs7Unpad(paddedDataCorrupted, 16); err == nil {
+	if _, err := Unpad(paddedDataCorrupted, 16); err == nil {
 		t.Errorf("%v should have failed", paddedDataCorrupted)
 	}
 
@@ -99,7 +99,7 @@ func TestPkcs7UnpadInvalid(t *testing.T) {
 	paddedDataLenCorrupted := make([]byte, len(paddedData))
 	copy(paddedDataLenCorrupted, paddedData)
 	paddedDataLenCorrupted[len(paddedDataLenCorrupted)-1] = 0x00
-	if _, err := pkcs7Unpad(paddedDataLenCorrupted, 16); err == nil {
+	if _, err := Unpad(paddedDataLenCorrupted, 16); err == nil {
 		t.Errorf("%v should have failed", paddedDataLenCorrupted)
 	}
 }
