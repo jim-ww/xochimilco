@@ -58,12 +58,18 @@ func payloadParams(key []byte) (encKey, authKey, iv []byte, err error) {
 	return
 }
 
-// encryptPayload with a fresh random key, resulting in the ciphertext and the
+// EncryptPayload with a fresh random key, resulting in the ciphertext and the
 // key material to be sent through the Double Ratchet.
 //
 // The key material is the concatenation of the 32 bytes key and the ciphertext's
 // 16 bytes authentication tag.
-func encryptPayload(plaintext []byte) (keyMaterial, ciphertext []byte, err error) {
+//
+// This is exported so that callers needing OMEMO's multi-recipient fan-out -
+// one shared payload ciphertext, individually wrapped per recipient device via
+// that device's own Double Ratchet - can encrypt the payload once and pass the
+// resulting key material to each device's DoubleRatchet.Encrypt in turn,
+// instead of going through the single-peer Session type.
+func EncryptPayload(plaintext []byte) (keyMaterial, ciphertext []byte, err error) {
 	key := make([]byte, payloadKeySize)
 	if _, err = rand.Read(key); err != nil {
 		return
@@ -96,8 +102,13 @@ func encryptPayload(plaintext []byte) (keyMaterial, ciphertext []byte, err error
 	return
 }
 
-// decryptPayload based on the key material received through the Double Ratchet.
-func decryptPayload(keyMaterial, ciphertext []byte) (plaintext []byte, err error) {
+// DecryptPayload based on the key material received through the Double Ratchet.
+//
+// This is the counterpart to EncryptPayload: after a recipient device's own
+// DoubleRatchet.Decrypt has recovered the key material from its per-device
+// wrapped key, DecryptPayload recovers the plaintext from the shared payload
+// ciphertext.
+func DecryptPayload(keyMaterial, ciphertext []byte) (plaintext []byte, err error) {
 	if len(keyMaterial) != keyMaterialSize {
 		return nil, fmt.Errorf("key material MUST be of %d bytes", keyMaterialSize)
 	}

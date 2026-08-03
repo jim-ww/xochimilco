@@ -118,7 +118,7 @@ func (sess *Session) Acknowledge(offerMsg string) (ackMsg string, err error) {
 	// A key transport message without a payload synchronizes the Double
 	// Ratchet's state. Its key material is generated as for a regular message,
 	// but the empty payload's ciphertext is discarded.
-	keyMaterial, _, err := encryptPayload(nil)
+	keyMaterial, _, err := EncryptPayload(nil)
 	if err != nil {
 		return
 	}
@@ -189,7 +189,7 @@ func (sess *Session) receiveData(data *dataMessage) (plaintext []byte, err error
 		return
 	}
 
-	return decryptPayload(keyMaterial, data.payload)
+	return DecryptPayload(keyMaterial, data.payload)
 }
 
 // Receive an incoming message.
@@ -239,7 +239,7 @@ func (sess *Session) Send(plaintext []byte) (dataMsg string, err error) {
 	// As OMEMO demands, the payload is encrypted with a fresh random key. Only
 	// this key and the payload's authentication tag are passed through the
 	// Double Ratchet.
-	keyMaterial, payload, err := encryptPayload(plaintext)
+	keyMaterial, payload, err := EncryptPayload(plaintext)
 	if err != nil {
 		return
 	}
