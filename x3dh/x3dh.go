@@ -100,8 +100,14 @@ func CreateNewOpk() (opkPub, opkPriv []byte, err error) {
 // 0xff bytes, as the X3DH specification demands for Curve25519. For the HKDF,
 // OMEMO's "OMEMO X3DH" is used as the info.
 func kdf(km []byte) (out []byte, err error) {
+	return kdfWithInfo(km, infoString)
+}
+
+// kdfWithInfo is kdf parametrized by the HKDF info string, shared with the
+// legacy OMEMO profile (x3dh_legacy.go), which uses a different info string.
+func kdfWithInfo(km []byte, info string) (out []byte, err error) {
 	in := append(bytes.Repeat([]byte{0xff}, 32), km...)
-	out, err = hkdf.Key(sha256.New, in, bytes.Repeat([]byte{0x00}, sha256.Size), infoString, 32)
+	out, err = hkdf.Key(sha256.New, in, bytes.Repeat([]byte{0x00}, sha256.Size), info, 32)
 	return
 }
 

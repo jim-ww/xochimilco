@@ -13,7 +13,7 @@ import (
 func TestPayloadEncryptionDecryption(t *testing.T) {
 	plaintextIn := []byte("Lorem ipsum dolor sit amet, consectetur adipiscing elit.")
 
-	keyMaterial, ciphertext, err := encryptPayload(plaintextIn)
+	keyMaterial, ciphertext, err := EncryptPayload(plaintextIn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func TestPayloadEncryptionDecryption(t *testing.T) {
 		t.Fatal("ciphertext contains the plaintext")
 	}
 
-	plaintextOut, err := decryptPayload(keyMaterial, ciphertext)
+	plaintextOut, err := DecryptPayload(keyMaterial, ciphertext)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,12 +37,12 @@ func TestPayloadEncryptionDecryption(t *testing.T) {
 func TestPayloadEncryptionFreshKeys(t *testing.T) {
 	plaintext := []byte("Lorem ipsum dolor sit amet, consectetur adipiscing elit.")
 
-	keyMaterialA, ciphertextA, err := encryptPayload(plaintext)
+	keyMaterialA, ciphertextA, err := EncryptPayload(plaintext)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	keyMaterialB, ciphertextB, err := encryptPayload(plaintext)
+	keyMaterialB, ciphertextB, err := EncryptPayload(plaintext)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,28 +55,28 @@ func TestPayloadEncryptionFreshKeys(t *testing.T) {
 func TestPayloadDecryptionInvalid(t *testing.T) {
 	plaintext := []byte("Lorem ipsum dolor sit amet, consectetur adipiscing elit.")
 
-	keyMaterial, ciphertext, err := encryptPayload(plaintext)
+	keyMaterial, ciphertext, err := EncryptPayload(plaintext)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := decryptPayload(keyMaterial[:keyMaterialSize-1], ciphertext); err == nil {
+	if _, err := DecryptPayload(keyMaterial[:keyMaterialSize-1], ciphertext); err == nil {
 		t.Error("a truncated key material did not error")
 	}
 
 	brokenTag := append([]byte{}, keyMaterial...)
 	brokenTag[len(brokenTag)-1] ^= 0xff
-	if _, err := decryptPayload(brokenTag, ciphertext); err == nil {
+	if _, err := DecryptPayload(brokenTag, ciphertext); err == nil {
 		t.Error("a modified authentication tag did not error")
 	}
 
 	brokenCipher := append([]byte{}, ciphertext...)
 	brokenCipher[0] ^= 0xff
-	if _, err := decryptPayload(keyMaterial, brokenCipher); err == nil {
+	if _, err := DecryptPayload(keyMaterial, brokenCipher); err == nil {
 		t.Error("a modified ciphertext did not error")
 	}
 
-	if _, err := decryptPayload(keyMaterial, ciphertext[:len(ciphertext)-1]); err == nil {
+	if _, err := DecryptPayload(keyMaterial, ciphertext[:len(ciphertext)-1]); err == nil {
 		t.Error("a truncated ciphertext did not error")
 	}
 }
