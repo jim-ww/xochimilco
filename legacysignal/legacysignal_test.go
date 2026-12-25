@@ -283,3 +283,45 @@ func TestSerializeParseKeyRoundTrip(t *testing.T) {
 		t.Fatal("parseKey did not recover the original key")
 	}
 }
+
+// TestLateMessage checks a message arriving after its sender's next ratchet
+// step is still decrypted, once, and a forged one in its place doesn't use up
+// its key.
+func TestLateMessage(t *testing.T) {
+	alice, bob, _ := establish(t)
+	send := func(from *Session, text string) []byte {
+		t.Helper()
+		ct, err := from.EncryptWhisperMessage([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ct
+	}
+	receive := func(to *Session, ct []byte, want string) {
+		t.Helper()
+		if got, err := to.DecryptWhisperMessage(ct); err != nil || string(got) != want {
+			t.Fatalf("decrypted %q, %v, want %q", got, err, want)
+		}
+	}
+
+	late, last := send(alice, "a1"), send(alice, "a2")
+	receive(alice, send(bob, "b0"), "b0")
+	receive(bob, send(alice, "a3"), "a3")
+
+	forged := bytes.Clone(late)
+	forged[len(forged)-1] ^= 1
+	if _, err := bob.DecryptWhisperMessage(forged); err == nil {
+		t.Fatal("forged message decrypted")
+	}
+	receive(bob, last, "a2")
+	receive(bob, late, "a1")
+	if _, err := bob.DecryptWhisperMessage(late); err == nil {
+		t.Fatal("replayed message decrypted")
+	}
+	if n := len(bob.skipped); n != 0 {
+		t.Errorf("%d keys kept after use", n)
+	}
+
+	receive(alice, send(bob, "b1"), "b1")
+	receive(bob, send(alice, "a4"), "a4")
+}

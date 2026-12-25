@@ -200,4 +200,30 @@ func TestInteropOldmemoPythonActiveGoPassive(t *testing.T) {
 	if !bytes.Equal(gotReply, reply) {
 		t.Fatalf("real oldmemo decrypted %q, want %q", gotReply, reply)
 	}
+
+	lateFromPython(t, bridge, func(msg map[string]any) (string, error) {
+		keyMaterial, err := bob.DecryptWhisperMessage(respBytes(t, msg, "ekm_b64"))
+		if err != nil {
+			return "", err
+		}
+		plaintext, err := DecryptPayloadV1(keyMaterial, respBytes(t, msg, "iv_b64"), respBytes(t, msg, "content_b64"))
+		return string(plaintext), err
+	}, func(text string) {
+		keyMaterial, iv, ciphertext, err := EncryptPayloadV1([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ekm, err := bob.EncryptWhisperMessage(keyMaterial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := bridge.call(t, map[string]any{
+			"cmd": "decrypt", "id": "alice", "session": "alice_sess",
+			"peer_jid": "bob@example.org", "peer_device_id": 1,
+			"ekm_b64": b64(ekm), "iv_b64": b64(iv), "content_b64": b64(ciphertext),
+		})
+		if plaintext := respBytes(t, got, "plaintext_b64"); string(plaintext) != text {
+			t.Fatalf("python decrypted %q, want %q", plaintext, text)
+		}
+	})
 }

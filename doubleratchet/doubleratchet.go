@@ -47,6 +47,7 @@ package doubleratchet
 import (
 	"crypto/subtle"
 	"fmt"
+	"slices"
 )
 
 const (
@@ -200,8 +201,18 @@ func (dr *DoubleRatchet) skipMsgKeys(until uint32) (err error) {
 // Decrypt an OMEMOAuthenticatedMessage from the other party.
 //
 // The encryption is an AEAD encryption. Thus, a changed message should be
-// detected and result in an error.
+// detected and result in an error, which leaves the session as it was: what
+// a message says of the ratchet is only to be believed once authenticated.
 func (dr *DoubleRatchet) Decrypt(ciphertext []byte) (plaintext []byte, err error) {
+	saved, savedDhr, savedKeys := *dr, *dr.dhr, slices.Clone(dr.msgKeyBuffer.keys)
+	defer func() {
+		if err != nil {
+			*dr = saved
+			*dr.dhr = savedDhr
+			dr.msgKeyBuffer.keys = savedKeys
+		}
+	}()
+
 	authMsg, err := parseOmemoAuthenticatedMessage(ciphertext)
 	if err != nil {
 		return
@@ -209,6 +220,16 @@ func (dr *DoubleRatchet) Decrypt(ciphertext []byte) (plaintext []byte, err error
 
 	header, err := parseOmemoMessage(authMsg.message)
 	if err != nil {
+		return
+	}
+
+	// A late message, of this receiving chain or an earlier one. This comes
+	// before looking at the ratchet key: an earlier chain's isn't a new one.
+	if msgKey, findErr := dr.msgKeyBuffer.find(header.dhPub, header.msgNo); findErr == nil {
+		plaintext, err = decrypt(msgKey, authMsg, header, dr.associatedData)
+		if err == nil {
+			dr.msgKeyBuffer.remove(header.dhPub, header.msgNo)
+		}
 		return
 	}
 
@@ -229,10 +250,8 @@ func (dr *DoubleRatchet) Decrypt(ciphertext []byte) (plaintext []byte, err error
 	var msgKey []byte
 	switch {
 	case header.msgNo < dr.recvNo:
-		msgKey, err = dr.msgKeyBuffer.find(header.dhPub, header.msgNo)
-		if err != nil {
-			return
-		}
+		err = fmt.Errorf("no message key is cached for this message")
+		return
 
 	case header.msgNo > dr.recvNo:
 		err = dr.skipMsgKeys(header.msgNo)

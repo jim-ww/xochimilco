@@ -195,3 +195,46 @@ func TestDoubleRatchetOutOfOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestDoubleRatchetLateMessage checks a message arriving after its sender's
+// next ratchet step is still decrypted, once, and a forged one in its place
+// doesn't use up its key.
+func TestDoubleRatchetLateMessage(t *testing.T) {
+	alice, bob := testDoubleRatchetSetup(t)
+	send := func(from *DoubleRatchet, text string) []byte {
+		t.Helper()
+		ciphertext, err := from.Encrypt([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ciphertext
+	}
+	receive := func(to *DoubleRatchet, ciphertext []byte, want string) {
+		t.Helper()
+		if got, err := to.Decrypt(ciphertext); err != nil || string(got) != want {
+			t.Fatalf("decrypted %q, %v, want %q", got, err, want)
+		}
+	}
+
+	receive(bob, send(alice, "a0"), "a0")
+	late, last := send(alice, "a1"), send(alice, "a2")
+	receive(alice, send(bob, "b0"), "b0")
+	receive(bob, send(alice, "a3"), "a3")
+
+	forged := bytes.Clone(late)
+	forged[len(forged)-1] ^= 1
+	if _, err := bob.Decrypt(forged); err == nil {
+		t.Fatal("forged message decrypted")
+	}
+	receive(bob, last, "a2")
+	receive(bob, late, "a1")
+	if _, err := bob.Decrypt(late); err == nil {
+		t.Fatal("replayed message decrypted")
+	}
+	if n := len(bob.msgKeyBuffer.keys); n != 0 {
+		t.Errorf("%d keys kept after use", n)
+	}
+
+	receive(alice, send(bob, "b1"), "b1")
+	receive(bob, send(alice, "a4"), "a4")
+}

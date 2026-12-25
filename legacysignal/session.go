@@ -9,6 +9,7 @@ import (
 	"crypto/cipher"
 	"crypto/subtle"
 	"fmt"
+	"slices"
 
 	"github.com/jim-ww/xochimilco/internal/pkcs7"
 )
@@ -171,8 +172,19 @@ func (s *Session) dhStep() error {
 	return nil
 }
 
-// DecryptWhisperMessage decrypts an established-session message.
-func (s *Session) DecryptWhisperMessage(serialized []byte) ([]byte, error) {
+// DecryptWhisperMessage decrypts an established-session message. An error
+// leaves the session as it was: what a message says of the ratchet is only to
+// be believed once authenticated.
+func (s *Session) DecryptWhisperMessage(serialized []byte) (plaintext []byte, err error) {
+	saved, savedDhr, savedSkipped := *s, *s.dhr, slices.Clone(s.skipped)
+	defer func() {
+		if err != nil {
+			*s = saved
+			*s.dhr = savedDhr
+			s.skipped = savedSkipped
+		}
+	}()
+
 	// The MAC covers the version byte + protobuf bytes, so it must be
 	// verified with whichever chain/message key actually applies - but the
 	// ratchet key inside tells us which DH step (if any) is needed first,
@@ -194,6 +206,17 @@ func (s *Session) DecryptWhisperMessage(serialized []byte) ([]byte, error) {
 	peerPub, err := parseKey(header.ratchetKey)
 	if err != nil {
 		return nil, err
+	}
+
+	// A late message, of this receiving chain or an earlier one. This comes
+	// before looking at the ratchet key: an earlier chain's isn't a new one.
+	if i := s.findSkipped(peerPub, header.counter); i >= 0 {
+		plaintext, err := s.decryptWith(s.skipped[i].keys, serialized)
+		if err != nil {
+			return nil, err
+		}
+		s.skipped = slices.Delete(s.skipped, i, i+1)
+		return plaintext, nil
 	}
 
 	if subtle.ConstantTimeCompare(peerPub, s.dhr.peerDhPub) != 1 {
@@ -218,11 +241,7 @@ func (s *Session) DecryptWhisperMessage(serialized []byte) ([]byte, error) {
 	var msgKeyMaterial []byte
 	switch {
 	case header.counter < s.recvNo:
-		mk, err := s.findSkipped(peerPub, header.counter)
-		if err != nil {
-			return nil, err
-		}
-		return s.decryptWith(mk, serialized)
+		return nil, fmt.Errorf("no message key is cached for this message")
 	case header.counter > s.recvNo:
 		if err := s.skipMsgKeys(header.counter); err != nil {
 			return nil, err
@@ -277,12 +296,9 @@ func (s *Session) skipMsgKeys(until uint32) error {
 	return nil
 }
 
-func (s *Session) findSkipped(dhPub []byte, msgNo uint32) (messageKeys, error) {
-	for i, sk := range s.skipped {
-		if sk.msgNo == msgNo && subtle.ConstantTimeCompare(sk.dhPub, dhPub) == 1 {
-			s.skipped = append(s.skipped[:i], s.skipped[i+1:]...)
-			return sk.keys, nil
-		}
-	}
-	return messageKeys{}, fmt.Errorf("no message key is cached for this message")
+// findSkipped is the index in s.skipped of a message's key, -1 for none.
+func (s *Session) findSkipped(dhPub []byte, msgNo uint32) int {
+	return slices.IndexFunc(s.skipped, func(sk skippedKey) bool {
+		return sk.msgNo == msgNo && subtle.ConstantTimeCompare(sk.dhPub, dhPub) == 1
+	})
 }

@@ -203,3 +203,34 @@ func unframe33(t *testing.T, wire []byte) []byte {
 	}
 	return wire[1:]
 }
+
+// lateFromPython has alice, python, send messages of which some arrive only
+// after her next ratchet step. receive decrypts one of hers in Go, reply sends
+// her one from Go.
+func lateFromPython(t *testing.T, bridge *pyBridge, receive func(msg map[string]any) (string, error), reply func(text string)) {
+	t.Helper()
+
+	send := func(text string) map[string]any {
+		return bridge.call(t, map[string]any{
+			"cmd": "encrypt", "id": "alice", "session": "alice_sess", "plaintext_b64": b64([]byte(text)),
+		})
+	}
+	expect := func(msg map[string]any, want string) {
+		t.Helper()
+		if got, err := receive(msg); err != nil || got != want {
+			t.Fatalf("go decrypted %q, %v, want %q", got, err, want)
+		}
+	}
+
+	first, late, last := send("first"), send("late"), send("last")
+	expect(first, "first")
+	reply("go ahead")
+	expect(send("next"), "next")
+	expect(last, "last")
+	expect(late, "late")
+	if _, err := receive(late); err == nil {
+		t.Fatal("replayed message decrypted")
+	}
+	reply("still there?")
+	expect(send("yes"), "yes")
+}

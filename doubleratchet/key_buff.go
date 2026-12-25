@@ -14,6 +14,7 @@ package doubleratchet
 import (
 	"crypto/subtle"
 	"fmt"
+	"slices"
 )
 
 // maxSkipKeys is the maximum amount of skipped message keys cached per session.
@@ -60,6 +61,13 @@ func (kb *keyBuffer) find(dhPub []byte, msgNo uint32) (msgKey []byte, err error)
 	}
 
 	return kbe.msgKey, nil
+}
+
+// remove a message key, which must decrypt only one message.
+func (kb *keyBuffer) remove(dhPub []byte, msgNo uint32) {
+	kb.keys = slices.DeleteFunc(kb.keys, func(e *keyBufferElement) bool {
+		return e.msgNo == msgNo && subtle.ConstantTimeCompare(dhPub, e.dhPub) == 1
+	})
 }
 
 // insert a message key for its sender's DH public key and message number.
